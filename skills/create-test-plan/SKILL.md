@@ -1,7 +1,7 @@
 ---
 name: create-test-plan
-description: Builds a local test plan for a branch's changes. Reads the diff against a base branch you name, the Jira ticket (with its comments, linked issues and epic) and earlier test plans, and asks only what the code can't answer. Publishes an interactive runbook page with commands, expected output, pass/fail and notes per step, and a values panel. The page also builds paste-ready prompts that have an agent run the plan or diagnose failed steps. Works on one repo, or on several git repos in direct subdirectories. Only run when the user types /create-test-plan.
-argument-hint: [repo-name...] [--base <branch>] [--ticket <KEY>] [--full-run | --no-run]
+description: Builds a local test plan for a branch's changes. Reads the diff against a base branch you name, the Jira ticket (with its comments, linked issues and epic) and earlier test plans, and asks only what the code can't answer. Publishes an interactive runbook page with commands, expected output, pass/fail and notes per step, and a values panel. Offers to run the plan with a runner agent, checks the runner's evidence, triages failures and records the results and an overall verdict on the page. The page also builds paste-ready prompts that have an agent run the plan or diagnose failed steps. Works on one repo, or on several git repos in direct subdirectories. Only run when the user types /create-test-plan.
+argument-hint: [repo-name...] [--base <branch>] [--ticket <KEY>] [--full-run | --read-only | --no-run]
 disable-model-invocation: true
 ---
 
@@ -18,7 +18,7 @@ optional `theme.css`. Create it on first use (`mkdir -p "$DATA/env" "$DATA/plans
 
 ## Hard rules
 
-- **Local only.** Plans and dry runs touch this machine's services only. Before any dry run, check
+- **Local only.** Plans and runs touch this machine's services only. Before any run, check
   that every database, Redis and HTTP target the steps use resolves to localhost, 127.0.0.1 or a
   local container. If one does not, stop and tell the user.
 - **The repo's own "never run" lists apply** (AGENTS.md, CLAUDE.md, CONTRIBUTING.md). A plan never
@@ -97,7 +97,7 @@ steps, and known errors with fixes.
    every fact the user has not confirmed `(unconfirmed)`, and say which ones in your reply.
 
 **Present:** use it as written. Facts marked `(unconfirmed)` that this plan relies on go into the
-Phase 5 questions; on a yes, drop the mark and date the confirmation. A dry run that contradicts
+Phase 5 questions; on a yes, drop the mark and date the confirmation. A run that contradicts
 the notes gets a proposed correction in Phase 8.
 
 ## Phase 4: understand the change
@@ -156,7 +156,8 @@ head to the new HEAD for each repo. Keep the id of every step whose check is unc
 whose behaviour changed; the build gives them a new revision, which clears old results on the page.
 Add new steps with new ids, remove steps for removed behaviour, and never reuse an id for a
 different check. Keep `meta.id` and `meta.url`. Update the heads and `meta.updated`. Ask questions
-only about new unknowns.
+only about new unknowns. Earlier runs in `runs/` stay: the page marks results for edited steps as
+stale and drops results for removed steps.
 
 **Parts, in this order:**
 1. `auto`, "Step 0: automated checks": lint, and the specs for the changed files, using the repo's
@@ -203,42 +204,72 @@ Run `python3 $SKILL/build-plan.py $DATA/plans/<key>/plan.json $DATA/plans/<key>/
 validates references, placeholders and the required parts, then prints errors. Fix the JSON and
 rebuild until it passes. Fix every warning it prints too: a test step without `covers` weakens
 the fix prompt, and an undeclared terminal confuses the agent that runs the plan.
-Never hand-edit the HTML.
+It also reads every run in `$DATA/plans/<key>/runs/` and puts the latest one, with its verdict, on
+the page. Never hand-edit the HTML.
 
-## Phase 8: check the plan (dry run)
+## Phase 8: run the plan
 
-The dry run proves the plan's commands and expectations, not the code. Testing the code is the
-next run of the plan, by the user or by an agent through the page's run prompt, so don't do that
-work twice by default.
+One run tests the code and checks the plan's commands together. The `ctp-runner` agent runs the
+steps and writes a results file with evidence for every expect line. This session checks that
+evidence, triages failures, and records the run on the page. The runner is a separate agent, so
+the run doesn't carry this session's diff and file reads in every call.
 
-- **Default, partial. Don't ask.** Run step 0 and every step that only reads: specs, lint,
-  SELECTs, Redis reads, GET requests, version comparisons, greps. Start no node and write nothing.
-  Skip every step that writes or needs a running node, and name the skipped steps in your reply.
-- **`--no-run`:** run nothing. Add a "Read this first" note saying that the commands and expected
-  values come from reading the code and have never run, so the first run may find wrong
-  expectations rather than bugs.
-- **`--full-run`:** first list exactly what it writes, by name (databases and ports, tables,
-  Redis keys and queues, processes it starts, files under `$DATA`) and wait for the user's yes.
-  Then hand the run to a fresh general-purpose subagent, so the run doesn't carry this session's
-  diff and file reads in every call. Give it the paths of `plan.json` and the env notes and the
-  rules of the page's run prompt: local services only; no code or env file changes; long-running
-  processes in the background, stopped at the end; a step passes only when every `expect` line
-  matches; after a failure continue and mark dependent steps blocked; run every reset; print no
-  secrets; fix nothing. It ends its report with the page's results block,
-  `{"plan": "<meta.id>", "results": [{"step": "<num>", "result": "pass|fail|skip|blocked", "saw": "..."}]}`,
-  and you work from that.
+1. **Scope.** `--no-run` runs nothing: add a "Read this first" note saying that the commands and
+   expected values come from reading the code and have never run, so the first run may find wrong
+   expectations rather than bugs. Then go to Phase 9. `--full-run` and `--read-only` set the scope
+   without asking. Otherwise ask one AskUserQuestion with three options:
+   - **Full run:** every step, from step 0 to cleanup. The description names what it writes:
+     databases and ports, tables, Redis keys and queues, the processes it starts, files under
+     `$DATA`. Recommend it when every fact the plan relies on in the env notes is confirmed.
+   - **Read-only steps:** step 0 and every step that only reads (specs, lint, SELECTs, Redis
+     reads, GET requests, version comparisons, greps). It starts nothing and writes nothing. Give
+     the number of steps.
+   - **Don't run:** the same as `--no-run`.
+2. **Local check.** Check every target of the chosen steps against the local-only hard rule.
+   Never leave this check to the runner.
+3. **Start the runner.** Use the Agent tool with `subagent_type: "ctp-runner"`. It runs in the
+   background: wait for its notification and don't poll. If that agent type does not exist, use
+   `general-purpose` with `model: "haiku"` and `effort: "high"`, put the body of
+   `$SKILL/agents/ctp-runner.md` first in the prompt, and tell the user that running `install.sh`
+   again installs the runner. The prompt gives only what the runner's Inputs section lists:
+   - the paths of `plan.json`, the env notes and each repo
+   - the scope, and the step numbers to run (for read-only, list them)
+   - known field values
+   - the output path, `<scratchpad>/ctp/run-<plan key>.json`
+   - `by`: `ctp-runner (Claude Haiku 5.5, effort high)`, or the fallback's model
 
-While running:
-- A step whose command or expectation is wrong: fix the step in the JSON.
-- Code that is wrong: never fix it. Record it in `dryRunFindings` (what, where, impact) and tell
-  the user in the final reply.
-- An environment surprise (a crash on start, a slow timeout, a stuck job): add a `troubleshooting`
-  row.
-- Set `meta.dryRun` (date, commit, scope `partial` or `full`, outcome in one line, e.g. "every
-  step matched" or "2 steps fail: B3, C1"). With `--no-run`, leave it null.
+   Don't paste the diff or code. The runner reads the plan itself.
+4. **Record.** Run `python3 $SKILL/build-plan.py --add-run <output> $DATA/plans/<key>/plan.json`.
+   It refuses a results file with a pass that lacks matching evidence for an expect line, a fail,
+   skip or blocked result without `saw`, or an unknown step. For each refusal, read that step's
+   evidence and correct the output file. A pass that the evidence doesn't support becomes `skip`
+   with `saw: "unverified: <what the evidence lacks>"`. Never turn any result into a pass. Then
+   add it again. It saves the run as `$DATA/plans/<key>/runs/<id>.json` and prints the verdict.
+5. **Audit every pass.** Read the evidence of each pass in the saved run file. A `saw` that
+   doesn't show what its expect line states (a paraphrase, another value, "looks correct") makes
+   the step unverified: change it to `skip` with `saw: "unverified: ..."` in the run file.
+6. **Triage every fail.** Decide from the evidence, the step's `covers` and the code. Run nothing
+   new to decide except read-only commands. In the run file, set `triage` and a one-line `note`
+   on each failed result:
+   - `plan`: the step's command or expectation is wrong. Fix the step in `plan.json`.
+   - `env`: the machine got in the way (a crash on start, a port in use, a slow timeout). Add a
+     `troubleshooting` row. Fix the step too when a plan change avoids it, such as a longer wait.
+   - `code`: the code doesn't do what the step checks. Never fix it. Add a `dryRunFindings` row
+     (what, where, impact) and tell the user in the final reply.
+7. **Commands the runner changed.** Compare each result's `ran` with the step's `cmds`. When the
+   changed command is right, copy it into the step.
+8. **Repair round, once.** Rerun every step you changed in 6 or 7, the steps they blocked, and
+   the setup and reset steps they need. Start the runner with scope `rerun` and `rerunOf` set to
+   the run id, then record it with `--add-run`: it replaces those steps' results in the same run.
+   Audit and triage the rerun the same way. Don't start a second round: what still fails stays
+   failed, with its triage.
+9. **Env notes.** Propose additions to `$DATA/env/<repo>.md`: new known errors, commands that
+   worked (from `ran`), corrected ports. Show them and write them only after the user approves.
+10. **Rebuild** (Phase 7). Fix every run warning it prints: a failed step without triage, or a
+    step triaged `plan` that hasn't changed since the run.
 
-Afterwards, propose additions to `$DATA/env/<repo>.md`: new known errors, commands that worked,
-corrected ports. Show them and write them only after the user approves. Rebuild the page.
+`meta.dryRun` is legacy. Leave it null on new plans, and set it to null on an older plan once it
+has a recorded run.
 
 ## Phase 9: publish and reply
 
@@ -251,11 +282,14 @@ corrected ports. Show them and write them only after the user approves. Rebuild 
 
 Reply with:
 - the link
+- the run: verdict, counts, and the ticket scope items it did not verify
+- each step that failed, with its triage, and the code problems found
+- the steps not run, and why (read-only scope, steps that need a person, blocked steps)
+- anything the runner left behind
 - the coverage gaps from `checkFirst`
-- the dry-run result: which steps ran, which were skipped, and code problems it found
 - what the plan does not cover, and why
 
-Say that the page is private until they share it with reviewers. Say that "Copy run prompt" hands
-the plan to an agent in a Claude Code session at the repo root, that "Paste agent results" loads
-that agent's report back into the page, and that "Copy fix prompt" turns failed steps, their notes
-and the ticked causes into a diagnosis prompt.
+Say that the page is private until they share it with reviewers, and that the Results section
+shows reviewers the recorded run. Say that "Copy run prompt" lets a reviewer run the plan in their
+own Claude Code session, with their marks kept in their browser, and that "Copy fix prompt" turns
+failed steps, from the recorded run or their own marks, into a diagnosis prompt.
