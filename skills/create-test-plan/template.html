@@ -454,7 +454,7 @@ tr:last-child td { border-bottom: 0; }
   }
   function countsText(c) {
     var shown = ["pass", "fail", "skip", "blocked", "stale", "not run"].filter(function (k) { return c[k]; }).map(function (k) { return c[k] + " " + k; });
-    return c.total + " steps: " + (shown.join(", ") || "none recorded");
+    return c.total + (c.total === 1 ? " step: " : " steps: ") + (shown.join(", ") || "none recorded");
   }
   function sameCommit(a, b) { a = String(a || ""); b = String(b || ""); return !a || !b || a.indexOf(b) === 0 || b.indexOf(a) === 0; }
   var COV_CLASS = { verified: "ok", failed: "miss", "not verified": "r-skip", untested: "r-skip" };

@@ -355,7 +355,7 @@ def summarize(plan, run, current=True):
 
 def counts_line(c):
     shown = [f"{c[k]} {k}" for k in RESULTS + ("stale", "not run") if c[k]]
-    return f"{c['total']} steps: " + (", ".join(shown) or "none recorded")
+    return f"{c['total']} step{'' if c['total'] == 1 else 's'}: " + (", ".join(shown) or "none recorded")
 
 
 def add_run(src, plan_path, by):
