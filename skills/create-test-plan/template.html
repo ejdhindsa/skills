@@ -73,10 +73,24 @@ textarea { width: 100%; min-height: 2.2em; resize: vertical; background: var(--b
 .tools { display: flex; flex-direction: column; gap: 6px; }
 .tool { background: transparent; border: 1px solid var(--border); color: var(--link); padding: 4px 10px; text-align: left; }
 .tool.danger { color: var(--bad); }
-#promptBox, #importBox { display: flex; flex-direction: column; gap: 4px; }
+#promptBox { display: flex; flex-direction: column; gap: 4px; }
 .box-head { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.85rem; }
 .box-head button { background: transparent; border: 0; color: var(--link); padding: 0; }
-#promptBox textarea, #importBox textarea { min-height: 14em; font: 0.72rem/1.4 var(--font-code); }
+#promptBox textarea { min-height: 14em; font: 0.72rem/1.4 var(--font-code); }
+.run { border-top: 1px dashed var(--border); padding-top: 8px; font-size: 0.9rem; }
+.run summary { cursor: pointer; color: var(--muted); }
+.run .body { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.run ul { margin: 0; padding-left: 18px; }
+.ok { color: var(--good); }
+.miss { color: var(--bad); }
+.r-pass { color: var(--good); }
+.r-fail { color: var(--bad); }
+.r-skip, .r-blocked, .r-stale, .r-not-run { color: var(--warn); }
+.verdict { font-size: 1.4rem; font-weight: 700; }
+.v-pass { color: var(--good); }
+.v-fail { color: var(--bad); }
+.v-incomplete { color: var(--warn); }
+.history { margin: 0; padding-left: 18px; color: var(--muted); }
 .table-wrap { overflow-x: auto; border: 1px solid var(--border); }
 table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
@@ -97,34 +111,27 @@ tr:last-child td { border-bottom: 0; }
     <div class="table-wrap"><table><thead><tr><th>Ticket scope</th><th>Steps</th><th>Status</th></tr></thead><tbody></tbody></table></div>
   </section>
   <div id="parts" class="notes" style="gap:32px"></div>
-  <section id="dryRunFindings" hidden>
-    <h2>Found during the dry run</h2>
-    <div class="table-wrap"><table><thead><tr><th>What</th><th>Where</th><th>Impact</th></tr></thead><tbody></tbody></table></div>
-  </section>
   <section id="trouble" hidden>
     <h2>If something goes wrong</h2>
     <div class="table-wrap"><table><thead><tr><th>You see</th><th>Cause</th><th>Fix</th></tr></thead><tbody></tbody></table></div>
+  </section>
+  <section id="results"><h2>Results</h2><div class="notes" id="resultsBody"></div></section>
+  <section id="dryRunFindings" hidden>
+    <h2>Problems found in the code</h2>
+    <div class="table-wrap"><table><thead><tr><th>What</th><th>Where</th><th>Impact</th></tr></thead><tbody></tbody></table></div>
   </section>
 </main>
 <aside>
   <div class="panel">
     <h2>Values from your run</h2>
-    <p>Paste values from the logs as you get them and the commands update. Results, notes and values stay in this browser only.</p>
+    <p>Paste values from the logs as you get them and the commands update. Your marks, notes and values stay in this browser only. The recorded run is part of the page.</p>
     <div id="fields" class="notes"></div>
     <div class="progress" id="progress"></div>
     <div class="tools">
       <button type="button" class="tool" id="copyResults">Copy results as Markdown</button>
       <button type="button" class="tool" id="copyRun">Copy run prompt</button>
-      <button type="button" class="tool" id="importBtn">Paste agent results</button>
       <button type="button" class="tool" id="copyFix">Copy fix prompt</button>
-      <button type="button" class="tool danger" id="clearBtn">Clear results and values</button>
-    </div>
-    <div id="importBox" hidden>
-      <div class="box-head"><span>Paste the agent's report</span><button type="button" id="importClose">Hide</button></div>
-      <label for="importText" hidden>Agent report</label>
-      <textarea id="importText" placeholder="Paste the whole report from the run prompt, or only its json block"></textarea>
-      <button type="button" class="tool" id="importApply">Import results</button>
-      <p class="progress" id="importMsg"></p>
+      <button type="button" class="tool danger" id="clearBtn">Clear my marks and values</button>
     </div>
     <div id="promptBox" hidden>
       <div class="box-head"><span id="boxTitle"></span><button type="button" id="boxClose">Hide</button></div>
@@ -141,6 +148,7 @@ tr:last-child td { border-bottom: 0; }
   "use strict";
   var P = JSON.parse(document.getElementById("plan-data").textContent);
   var M = P.meta;
+  var R = P.run || null;
   var KEY = "create-test-plan:" + M.id;
   var DAY = 86400000;
   var FIELDS = P.fields || [];
@@ -181,8 +189,22 @@ tr:last-child td { border-bottom: 0; }
   function rich(tag, cls, h) { var e = el(tag, cls); e.innerHTML = h || ""; return e; }
   function plain(h) { var d = document.createElement("div"); d.innerHTML = h || ""; return d.textContent.replace(/\s+/g, " ").trim(); }
   function resultOf(id) { return state.results[id] ? state.results[id].v : ""; }
+  function recordOf(id) { return R && R.results[id] ? R.results[id] : null; }
+  // The viewer's own mark wins; otherwise the recorded run's result, unless the step changed since.
+  function recorded(id) { var r = recordOf(id); if (!r || r.stale) return ""; return r.result === "blocked" ? "skip" : r.result; }
+  function effective(id) { return resultOf(id) || recorded(id); }
   function counted(s) { return PART[s.part] && PART[s.part].kind !== "cleanup"; }
   function stepLabel(s) { return s.num ? s.num + " " + s.title : s.title; }
+  function cap(t) { t = String(t || ""); return t.charAt(0).toUpperCase() + t.slice(1); }
+  function headsText(h) { return Object.keys(h || {}).map(function (k) { return k + " at " + h[k]; }).join(", "); }
+  var TRIAGE = { code: "code problem", plan: "plan error", env: "environment problem" };
+  function recordedSaw(s) {
+    var r = recordOf(s.id);
+    if (!r || r.stale) return "";
+    var bits = r.saw ? [r.saw] : [];
+    (r.evidence || []).forEach(function (e) { if (!e.match) bits.push("Expect line " + (e.expect + 1) + ": saw " + e.saw); });
+    return bits.join("; ");
+  }
 
   // Header
   var header = document.getElementById("header");
@@ -192,14 +214,20 @@ tr:last-child td { border-bottom: 0; }
   function metaLine(label, value, href) {
     var line = el("span"); line.appendChild(document.createTextNode(label + " "));
     var b = el("b");
-    if (href) { var a = el("a", null, value); a.href = href; a.target = "_blank"; a.rel = "noopener"; b.appendChild(a); } else b.textContent = value;
+    if (href) {
+      var a = el("a", null, value); a.href = href;
+      if (href.charAt(0) !== "#") { a.target = "_blank"; a.rel = "noopener"; }
+      b.appendChild(a);
+    } else b.textContent = value;
     line.appendChild(b); meta.appendChild(line);
   }
   if (M.ticket && (M.ticket.key || M.ticket.summary)) metaLine("Ticket", [M.ticket.key, M.ticket.summary].filter(Boolean).join(": "), M.ticket.url);
   (M.repos || []).forEach(function (r) {
     metaLine(r.name, r.branch + " at " + r.head + " against " + r.base + " (merge-base " + r.mergeBase + ")" + (r.uncommitted ? ", including uncommitted changes" : ""));
   });
-  metaLine("Dry run", M.dryRun ? M.dryRun.date + " on " + M.dryRun.commit + ", " + M.dryRun.scope + ": " + M.dryRun.outcome : "not run");
+  if (R) metaLine("Last run", cap(R.verdict) + ": " + R.scope + " run on " + R.date + (headsText(R.heads) ? ", " + headsText(R.heads) : ""), "#results");
+  else if (M.dryRun) metaLine("Dry run", M.dryRun.date + " on " + M.dryRun.commit + ", " + M.dryRun.scope + ": " + M.dryRun.outcome);
+  else metaLine("Last run", "not run");
   if (M.time) metaLine("Time", M.time);
   if (M.updated) metaLine("Updated", M.updated);
   header.appendChild(meta);
@@ -302,6 +330,40 @@ tr:last-child td { border-bottom: 0; }
     if (s.covers && s.covers.length) {
       card.appendChild(el("div", "covers", "Covers: " + s.covers.map(function (c) { return (c.repo ? c.repo + "/" : "") + c.file + (c.symbol ? " (" + c.symbol + ")" : ""); }).join(", ")));
     }
+    var rec = recordOf(s.id);
+    if (rec) {
+      var det = el("details", "run");
+      if (!rec.stale && rec.result !== "pass") det.open = true;
+      var sum = el("summary");
+      sum.appendChild(document.createTextNode("Recorded run: "));
+      sum.appendChild(el("span", "r-" + (rec.stale ? "stale" : rec.result), rec.stale ? "from an older version of this step" : cap(rec.result)));
+      var extra = [];
+      if (rec.triage) extra.push(TRIAGE[rec.triage]);
+      if (rec.rerun) extra.push("rerun " + rec.rerun);
+      if (extra.length) sum.appendChild(document.createTextNode(", " + extra.join(", ")));
+      sum.appendChild(el("span", "differs"));
+      det.appendChild(sum);
+      var body = el("div", "body");
+      if (rec.saw) body.appendChild(el("p", null, rec.saw));
+      if (rec.evidence && rec.evidence.length) {
+        var evl = el("ul");
+        rec.evidence.forEach(function (e) {
+          var li = el("li", e.match ? "ok" : "miss", "Expect line " + (e.expect + 1) + (e.match ? ", matched: " : ", did not match: ") + e.saw);
+          evl.appendChild(li);
+        });
+        body.appendChild(evl);
+      }
+      if (rec.ran && rec.ran.length) {
+        body.appendChild(el("span", "term", "The run used these commands instead:"));
+        rec.ran.forEach(function (c) {
+          var w = el("div", "cmd"); w.appendChild(el("span", "term", c.term));
+          var row = el("div", "code-row"); row.appendChild(el("pre", null, c.text)); w.appendChild(row); body.appendChild(w);
+        });
+      }
+      if (rec.note) body.appendChild(el("p", "why", rec.note));
+      det.appendChild(body);
+      card.appendChild(det);
+    }
     var fb = el("div", "failbox"); fb.dataset.role = "failbox";
     var inFix = el("label"); var inFixBox = el("input"); inFixBox.type = "checkbox";
     inFixBox.addEventListener("change", function () { state.inFix[s.id] = inFixBox.checked; save(); updateProgress(); });
@@ -328,9 +390,11 @@ tr:last-child td { border-bottom: 0; }
   }
 
   function paintStep(s) {
-    var card = cards[s.id], r = resultOf(s.id);
+    var card = cards[s.id], mine = resultOf(s.id), r = effective(s.id), rec = recorded(s.id);
     if (r) card.dataset.result = r; else delete card.dataset.result;
-    card.querySelectorAll(".result button").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.v === r)); });
+    card.querySelectorAll(".result button").forEach(function (b) { b.setAttribute("aria-pressed", String(b.dataset.v === mine)); });
+    var differs = card.querySelector(".differs");
+    if (differs) differs.textContent = mine && rec && mine !== rec ? "; your mark: " + cap(mine) : "";
     var fb = card.querySelector('[data-role="failbox"]');
     fb.hidden = r !== "fail";
     fb.querySelector('input[type="checkbox"]').checked = state.inFix[s.id] !== false;
@@ -366,6 +430,70 @@ tr:last-child td { border-bottom: 0; }
   fillTable("dryRunFindings", P.dryRunFindings, ["whatHtml", "whereHtml", "impactHtml"]);
   fillTable("trouble", P.troubleshooting, ["seeHtml", "causeHtml", "fixHtml"]);
 
+  // Results
+  var rb = document.getElementById("resultsBody");
+  function textNote(title, text, bad) { var n = noteEl(title, "", bad); n.querySelector("span").textContent = text; return n; }
+  function table(headers, rows) {
+    var wrap = el("div", "table-wrap"), t = el("table"), thead = el("thead"), hr = el("tr"), tb = el("tbody");
+    headers.forEach(function (h) { hr.appendChild(el("th", null, h)); });
+    thead.appendChild(hr); t.appendChild(thead);
+    rows.forEach(function (r) {
+      var tr = el("tr");
+      r.forEach(function (c) { var td = el("td"); if (c && c.nodeType) td.appendChild(c); else td.textContent = c == null ? "" : String(c); tr.appendChild(td); });
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb); wrap.appendChild(t); return wrap;
+  }
+  function stepLinks(ids) {
+    var span = el("span");
+    ids.forEach(function (id, i) {
+      if (i) span.appendChild(document.createTextNode(", "));
+      var a = el("a", null, STEP[id] ? (STEP[id].num || STEP[id].title) : id); a.href = "#" + id; span.appendChild(a);
+    });
+    return span;
+  }
+  function countsText(c) {
+    var shown = ["pass", "fail", "skip", "blocked", "stale", "not run"].filter(function (k) { return c[k]; }).map(function (k) { return c[k] + " " + k; });
+    return c.total + " steps: " + (shown.join(", ") || "none recorded");
+  }
+  function sameCommit(a, b) { a = String(a || ""); b = String(b || ""); return !a || !b || a.indexOf(b) === 0 || b.indexOf(a) === 0; }
+  var COV_CLASS = { verified: "ok", failed: "miss", "not verified": "r-skip", untested: "r-skip" };
+  if (!R) {
+    rb.appendChild(el("p", null, M.dryRun ? "No recorded run. The dry run on " + M.dryRun.date + " checked the plan's commands: " + M.dryRun.outcome : "No recorded run yet."));
+  } else {
+    rb.appendChild(el("p", "verdict v-" + R.verdict, cap(R.verdict)));
+    rb.appendChild(el("p", null, cap(R.scope) + " run " + R.id + " on " + R.date + " by " + R.by + (headsText(R.heads) ? ", testing " + headsText(R.heads) : "") + ". " + countsText(R.counts) + "."));
+    rb.appendChild(el("p", "why", "Pass: every step outside cleanup passed. Fail: a step failed for a reason other than a plan or environment error. Anything else is incomplete."));
+    var moved = (M.repos || []).filter(function (r) { return !sameCommit(r.head, (R.heads || {})[r.name]); });
+    if (moved.length) rb.appendChild(textNote("Code moved.", "The plan was built for " + moved.map(function (r) { return r.name + " at " + r.head; }).join(", ") + ", but this run tested " + headsText(R.heads) + ".", true));
+    if (R.counts.stale) rb.appendChild(textNote("Changed steps.", R.counts.stale === 1 ? "1 step changed after this run, so its result no longer counts." : R.counts.stale + " steps changed after this run, so their results no longer count.", false));
+    if (R.leftovers && R.leftovers.length) rb.appendChild(textNote("Left behind.", R.leftovers.join("; "), true));
+    if (R.coverage && R.coverage.length) {
+      rb.appendChild(el("h3", null, "Ticket scope"));
+      rb.appendChild(table(["Ticket scope", "Steps", "Result"], R.coverage.map(function (c) { return [c.item, stepLinks(c.steps), el("span", COV_CLASS[c.result], c.result)]; })));
+    }
+    rb.appendChild(el("h3", null, "Parts"));
+    rb.appendChild(table(["Part", "Result", "Steps"], R.parts.map(function (p) {
+      return [PART[p.part] ? PART[p.part].title : p.part, el("span", "v-" + p.verdict, cap(p.verdict)), countsText(p.counts)];
+    })));
+    var problems = STEPS.filter(function (s) { var r = recordOf(s.id); return r && !r.stale && r.result !== "pass"; });
+    if (problems.length) {
+      rb.appendChild(el("h3", null, "Steps that did not pass"));
+      rb.appendChild(table(["Step", "Result", "What the run saw", "Triage"], problems.map(function (s) {
+        var r = recordOf(s.id);
+        return [stepLinks([s.id]), el("span", "r-" + r.result, r.result), recordedSaw(s), r.triage ? TRIAGE[r.triage] + (r.note ? ": " + r.note : "") : ""];
+      })));
+    }
+    if (P.runHistory && P.runHistory.length) {
+      rb.appendChild(el("h3", null, "Earlier runs"));
+      var hl = el("ul", "history");
+      P.runHistory.forEach(function (h) {
+        hl.appendChild(el("li", null, h.date + ", " + h.scope + " run " + h.id + (headsText(h.heads) ? " on " + headsText(h.heads) : "") + ": " + cap(h.verdict) + ", " + countsText(h.counts)));
+      });
+      rb.appendChild(hl);
+    }
+  }
+
   // Values panel
   var fieldsEl = document.getElementById("fields");
   FIELDS.forEach(function (f) {
@@ -385,13 +513,13 @@ tr:last-child td { border-bottom: 0; }
   }
 
   function failedForFix() {
-    return STEPS.filter(function (s) { return resultOf(s.id) === "fail" && state.inFix[s.id] !== false; });
+    return STEPS.filter(function (s) { return effective(s.id) === "fail" && state.inFix[s.id] !== false; });
   }
   function updateProgress() {
     var c = { pass: 0, fail: 0, skip: 0 }, total = 0;
-    STEPS.forEach(function (s) { if (!counted(s)) return; total++; var r = resultOf(s.id); if (r) c[r]++; });
+    STEPS.forEach(function (s) { if (!counted(s)) return; total++; var r = effective(s.id); if (r) c[r]++; });
     var run = c.pass + c.fail + c.skip;
-    document.getElementById("progress").textContent = run + " of " + total + " steps recorded: " + c.pass + " pass, " + c.fail + " fail, " + c.skip + " skip";
+    document.getElementById("progress").textContent = run + " of " + total + " steps have a result" + (R ? " (your marks, else the recorded run)" : "") + ": " + c.pass + " pass, " + c.fail + " fail, " + c.skip + " skip";
     document.getElementById("copyFix").textContent = "Copy fix prompt (" + failedForFix().length + ")";
   }
 
@@ -429,14 +557,16 @@ tr:last-child td { border-bottom: 0; }
 
   function resultsMarkdown() {
     var c = { pass: 0, fail: 0, skip: 0 }, total = 0;
-    STEPS.forEach(function (s) { if (!counted(s)) return; total++; var r = resultOf(s.id); if (r) c[r]++; });
+    STEPS.forEach(function (s) { if (!counted(s)) return; total++; var r = effective(s.id); if (r) c[r]++; });
     var lines = ["## " + title() + ": results " + new Date().toISOString().slice(0, 10), ""];
     heads().forEach(function (h) { lines.push("- " + h); });
+    if (R) lines.push("- Recorded run: " + cap(R.verdict) + ", " + R.scope + " run on " + R.date + " by " + R.by + (headsText(R.heads) ? ", " + headsText(R.heads) : ""));
     lines.push("- Pass " + c.pass + ", fail " + c.fail + ", skip " + c.skip + ", not run " + (total - c.pass - c.fail - c.skip) + " of " + total + " steps");
     lines.push("", "| Step | Title | Result | Notes |", "|---|---|---|---|");
     STEPS.forEach(function (s) {
       if (!counted(s)) return;
-      lines.push("| " + cell(s.num || "") + " | " + cell(s.title) + " | " + (resultOf(s.id) || "not run") + " | " + cell(state.notes[s.id]) + " |");
+      var note = String(state.notes[s.id] || "").trim() || (resultOf(s.id) ? "" : recordedSaw(s));
+      lines.push("| " + cell(s.num || "") + " | " + cell(s.title) + " | " + (effective(s.id) || "not run") + " | " + cell(note) + " |");
     });
     return lines.join("\n");
   }
@@ -475,55 +605,12 @@ tr:last-child td { border-bottom: 0; }
       L.push("", "## Known problems");
       P.troubleshooting.forEach(function (t) { L.push("- You see: " + plain(t.seeHtml) + ". Cause: " + plain(t.causeHtml) + ". Fix: " + plain(t.fixHtml)); });
     }
-    var first = STEPS.filter(function (s) { return parts.some(function (p) { return p.id === s.part; }); })[0];
     L.push("", "## Report");
     L.push("A table of Step | Result (pass, fail, skip, blocked) | What you saw. Then, for each failed step, your best guess at the cause with the evidence.");
-    L.push("End the report with one fenced json block in exactly this shape, one entry per step above, so the results can be imported into the test plan page:");
-    L.push("```json");
-    L.push(JSON.stringify({ plan: M.id, results: [{ step: first ? stepRef(first) : "0", result: "pass", saw: "the exact log line or value you saw" }] }));
-    L.push("```");
     return L.join("\n");
   }
 
   function stepRef(s) { return s.num || s.id; }
-  var BY_REF = {};
-  STEPS.forEach(function (s) { BY_REF[s.id.toLowerCase()] = s; if (s.num) BY_REF[String(s.num).toLowerCase()] = s; });
-
-  function parseResults(text) {
-    var blocks = [], re = /```(?:json)?\s*([\s\S]*?)```/g, m;
-    while ((m = re.exec(text))) blocks.push(m[1]);
-    if (!blocks.length) blocks.push(text);
-    for (var i = blocks.length - 1; i >= 0; i--) {
-      var b = blocks[i], start = b.indexOf("{"), end = b.lastIndexOf("}");
-      if (start < 0 || end <= start) continue;
-      try { var o = JSON.parse(b.slice(start, end + 1)); if (o && Array.isArray(o.results)) return o; } catch (e) {}
-    }
-    return null;
-  }
-
-  function importResults(text) {
-    var o = parseResults(text);
-    if (!o) return "No results found. Paste the agent's report, including its json block.";
-    if (o.plan && o.plan !== M.id) return "These results are for plan " + o.plan + " and this page is " + M.id + ". Nothing was imported.";
-    var c = { pass: 0, fail: 0, skip: 0 }, missed = [];
-    o.results.forEach(function (r) {
-      var s = r && BY_REF[String(r.step == null ? "" : r.step).trim().toLowerCase()];
-      var v = String((r && r.result) || "").trim().toLowerCase();
-      if (!s || ["pass", "fail", "skip", "blocked"].indexOf(v) < 0) { missed.push(String(r && r.step)); return; }
-      var saw = String(r.saw || "").trim();
-      if (v === "blocked") { v = "skip"; saw = "Blocked. " + saw; }
-      state.results[s.id] = { v: v, rev: s.rev };
-      if (saw) {
-        var line = "Agent run: " + saw, cur = String(state.notes[s.id] || "");
-        if (cur.indexOf(line) < 0) state.notes[s.id] = cur ? cur + "\n" + line : line;
-        cards[s.id].querySelector("textarea").value = state.notes[s.id];
-      }
-      var tag = cards[s.id].querySelector(".tag.stale"); if (tag) tag.remove();
-      c[v]++; paintStep(s);
-    });
-    save(); updateProgress();
-    return "Imported " + (c.pass + c.fail + c.skip) + " results: " + c.pass + " pass, " + c.fail + " fail, " + c.skip + " skipped or blocked." + (missed.length ? " Not matched: " + missed.join(", ") + "." : "");
-  }
 
   function fixPrompt() {
     var todo = failedForFix();
@@ -550,9 +637,14 @@ tr:last-child td { border-bottom: 0; }
       if (scope.length) L.push("   Ticket scope: " + scope.join("; "));
       if (p.needsHtml) L.push("   Needs: " + plain(p.needsHtml));
       L = L.concat(stepBody(s, "   "));
-      var note = String(state.notes[s.id] || "").trim();
-      L.push("   What I saw: " + (note ? note.replace(/\s*\n\s*/g, " ") : "no notes recorded; ask me before guessing"));
-      var others = STEPS.filter(function (o) { return o.part === s.part && o.id !== s.id; }).map(function (o) { return (o.num || o.title) + " " + (resultOf(o.id) || "not run"); });
+      var note = String(state.notes[s.id] || "").trim(), saw = resultOf(s.id) ? "" : recordedSaw(s);
+      L.push("   What I saw: " + (note ? note.replace(/\s*\n\s*/g, " ") : saw ? "the recorded run saw: " + saw : "no notes recorded; ask me before guessing"));
+      var rec = recordOf(s.id);
+      if (!resultOf(s.id) && rec && !rec.stale && rec.ran && rec.ran.length) {
+        L.push("   The recorded run used these commands instead of the step's:");
+        rec.ran.forEach(function (c) { L.push("     [" + c.term + "] " + c.text.replace(/\n/g, "\n       ")); });
+      }
+      var others = STEPS.filter(function (o) { return o.part === s.part && o.id !== s.id; }).map(function (o) { return (o.num || o.title) + " " + (effective(o.id) || "not run"); });
       if (others.length) L.push("   Other results in this part: " + others.join(", "));
       if (s.covers && s.covers.length) L.push("   Code it covers: " + s.covers.map(function (c) { return (c.repo ? c.repo + ": " : "") + c.file + (c.symbol ? " (" + c.symbol + ")" : ""); }).join("; "));
       var causes = s.causes || [];
@@ -580,19 +672,14 @@ tr:last-child td { border-bottom: 0; }
   bRun.addEventListener("click", function () { exportText("Run prompt", runPrompt(), bRun, "No part is ticked 'In run prompt'."); });
   bFix.addEventListener("click", function () { exportText("Fix prompt", fixPrompt(), bFix, "No failed step is included. Mark a step Fail to add it."); });
   document.getElementById("boxClose").addEventListener("click", function () { box.hidden = true; });
-  var importBox = document.getElementById("importBox"), importText = document.getElementById("importText"), importMsg = document.getElementById("importMsg");
-  document.getElementById("importBtn").addEventListener("click", function () { importBox.hidden = false; importText.focus(); });
-  document.getElementById("importClose").addEventListener("click", function () { importBox.hidden = true; });
-  document.getElementById("importApply").addEventListener("click", function () { importMsg.textContent = importResults(importText.value); });
 
   var clearBtn = document.getElementById("clearBtn"), armed = false;
   clearBtn.addEventListener("click", function () {
-    if (!armed) { armed = true; clearBtn.textContent = "Click again to clear everything"; setTimeout(function () { armed = false; clearBtn.textContent = "Clear results and values"; }, 3000); return; }
-    armed = false; clearBtn.textContent = "Clear results and values";
+    if (!armed) { armed = true; clearBtn.textContent = "Click again to clear your marks"; setTimeout(function () { armed = false; clearBtn.textContent = "Clear my marks and values"; }, 3000); return; }
+    armed = false; clearBtn.textContent = "Clear my marks and values";
     state = { values: {}, results: {}, notes: {}, causes: {}, inFix: {}, runParts: {} }; save();
     document.querySelectorAll("#fields input").forEach(function (i) { i.value = ""; });
     document.querySelectorAll(".step textarea").forEach(function (t) { t.value = ""; });
-    importText.value = ""; importMsg.textContent = "";
     document.querySelectorAll(".group-title input").forEach(function (b) { b.checked = true; });
     STEPS.forEach(paintStep); renderDynamic(); updateProgress();
   });
